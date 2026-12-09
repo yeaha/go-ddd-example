@@ -18,7 +18,7 @@ func newRouter(ac *authController) chi.Router {
 	router.Use(recoverer)
 
 	// 健康检查不依赖会话，注册在鉴权路由组之外
-	router.Get(`/healthz`, healthz)
+	router.Get(`/healthz`, healthz())
 
 	router.Group(func(router chi.Router) {
 		router.Use(ac.Authorize)

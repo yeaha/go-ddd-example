@@ -1,18 +1,15 @@
 package httpapi
 
-import (
-	"encoding/json"
-	"net/http"
+import "net/http"
 
-	"ddd-example/pkg/logger"
-)
+// healthzResponse 是健康检查的固定响应体，构造一次后复用，避免每次请求重新编码
+var healthzResponse = []byte(`{"status":"ok"}`)
 
 // healthz 健康检查端点
-func healthz(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-
-	if err := json.NewEncoder(w).Encode(map[string]string{"status": "ok"}); err != nil {
-		logger.Error(r.Context(), "send healthz response", "error", err)
+func healthz() http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(healthzResponse)
 	}
 }

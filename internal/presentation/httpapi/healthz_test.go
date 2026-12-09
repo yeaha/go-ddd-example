@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 
@@ -10,7 +9,7 @@ import (
 )
 
 var _ = Describe("healthz", func() {
-	It("未登录时返回200和ok状态", func() {
+	It("未登录时返回200和固定响应体", func() {
 		router := newRouter(&authController{})
 
 		rec := httptest.NewRecorder()
@@ -18,9 +17,17 @@ var _ = Describe("healthz", func() {
 
 		Expect(rec.Code).To(Equal(http.StatusOK))
 		Expect(rec.Header().Get("Content-Type")).To(Equal("application/json"))
+		Expect(rec.Body.String()).To(Equal(`{"status":"ok"}`))
+	})
 
-		body := map[string]string{}
-		Expect(json.Unmarshal(rec.Body.Bytes(), &body)).To(Succeed())
-		Expect(body).To(Equal(map[string]string{"status": "ok"}))
+	It("handler 由工厂构造并返回固定响应体", func() {
+		h := healthz()
+
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(rec.Header().Get("Content-Type")).To(Equal("application/json"))
+		Expect(rec.Body.String()).To(Equal(`{"status":"ok"}`))
 	})
 })
