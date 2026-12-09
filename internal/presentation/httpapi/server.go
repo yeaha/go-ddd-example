@@ -17,20 +17,25 @@ func newRouter(ac *authController) chi.Router {
 
 	router.Use(recoverer)
 
-	router.Use(ac.Authorize)
-
-	router.Post(`/session`, ac.LoginWithEmail())
-	router.Post(`/register`, ac.Register())
-	router.Delete(`/session`, ac.Logout())
-	router.Get(`/login/oauth/{site}`, ac.LoginWithOauth())
-	router.Post(`/login/oauth/{site}`, ac.VerifyOauth())
-	router.Post(`/register/oauth`, ac.RegisterWithOauth())
+	// 健康检查不依赖会话，注册在鉴权路由组之外
+	router.Get(`/healthz`, healthz)
 
 	router.Group(func(router chi.Router) {
-		router.Use(ac.DenyAnonymous)
+		router.Use(ac.Authorize)
 
-		router.Get(`/session`, ac.MyIdentity())
-		router.Put(`/my/password`, ac.ChangePassword())
+		router.Post(`/session`, ac.LoginWithEmail())
+		router.Post(`/register`, ac.Register())
+		router.Delete(`/session`, ac.Logout())
+		router.Get(`/login/oauth/{site}`, ac.LoginWithOauth())
+		router.Post(`/login/oauth/{site}`, ac.VerifyOauth())
+		router.Post(`/register/oauth`, ac.RegisterWithOauth())
+
+		router.Group(func(router chi.Router) {
+			router.Use(ac.DenyAnonymous)
+
+			router.Get(`/session`, ac.MyIdentity())
+			router.Put(`/my/password`, ac.ChangePassword())
+		})
 	})
 
 	return router
