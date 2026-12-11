@@ -45,6 +45,8 @@ VSCode可以使用[test/api.http](./test/api.http)测试脚本对本地启动好
 
 多个handler之间共用的逻辑被封装为相应的app/internal/service，service只应该被handler调用，不应该被直接使用
 
+handler与service只依赖/app/adapter内定义的接口，不直接使用数据库、连接池等技术实现。需要在一个事务内完成多次仓储操作时，使用adapter.UnitOfWork：通过Do的回调拿到绑定在同一事务上的仓储集合，回调返回错误即整体回滚。
+
 #### [/internal/domain](./internal/domain/)
 
 领域逻辑
