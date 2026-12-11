@@ -7,10 +7,8 @@ import (
 
 	"ddd-example/internal/app/adapter"
 	"ddd-example/internal/domain"
-	"ddd-example/internal/infra"
 
 	"github.com/google/uuid"
-	"github.com/joyparty/entity"
 )
 
 // AccountService 账号逻辑
@@ -19,9 +17,9 @@ type AccountService struct {
 }
 
 // NewAccountService 构造函数
-func NewAccountService(db entity.DB) *AccountService {
+func NewAccountService(accounts adapter.AccountRepository) *AccountService {
 	return &AccountService{
-		Accounts: infra.NewAccountRepository(db),
+		Accounts: accounts,
 	}
 }
 
