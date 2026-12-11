@@ -88,6 +88,8 @@ var _ = Describe("unitOfWork", func() {
 	}, specTimeout)
 
 	It("binds both repositories to the same transaction", func(ctx SpecContext) {
+		// 仓储是事务内的按需工厂：每次 Accounts()/Oauths() 都基于同一个事务句柄新建实例，
+		// 因此本 spec 里多次调用 Accounts() 仍必须看到同一事务内的写入。
 		var accountID uuid.UUID
 
 		Expect(uow.Do(ctx, func(repos adapter.Repositories) error {

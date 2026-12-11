@@ -25,23 +25,25 @@ func UnitOfWorkProvider(injector do.Injector) (adapter.UnitOfWork, error) {
 // Do 在同一个事务内执行 fn；回调返回 nil 提交，返回错误回滚。
 func (u *unitOfWork) Do(ctx context.Context, fn func(repos adapter.Repositories) error) error {
 	return entity.TransactionX(ctx, u.db, func(db entity.DB) error {
-		return fn(&repositories{
-			accounts: newAccountDBRepository(db),
-			oauths:   NewOauthRepository(db),
-		})
+		return fn(&repositories{db: db})
 	})
 }
 
-// repositories 事务内仓储集合
+// repositories 事务内仓储工厂
 //
-// 两个仓储都绑定到同一个事务句柄，保证事务内的可见性与原子回滚。
+// 只持有事务句柄，仓储实例在 Accounts/Oauths 被调用时才创建，
+// 按需创建、按需使用；两者都绑定同一个事务句柄，
+// 保证事务内的可见性与原子回滚。
 type repositories struct {
-	accounts adapter.AccountRepository
-	oauths   adapter.OauthRepository
+	db entity.DB
 }
 
 // Accounts 账号信息存储
-func (r *repositories) Accounts() adapter.AccountRepository { return r.accounts }
+func (r *repositories) Accounts() adapter.AccountRepository {
+	return newAccountDBRepository(r.db)
+}
 
 // Oauths 三方账号关联
-func (r *repositories) Oauths() adapter.OauthRepository { return r.oauths }
+func (r *repositories) Oauths() adapter.OauthRepository {
+	return NewOauthRepository(r.db)
+}
