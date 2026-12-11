@@ -8,12 +8,9 @@ import (
 	"ddd-example/internal/app/event"
 	"ddd-example/internal/app/internal/service"
 	"ddd-example/internal/domain"
-	"ddd-example/internal/infra"
 	"ddd-example/pkg/oauth"
 
 	"github.com/google/uuid"
-	"github.com/jmoiron/sqlx"
-	"github.com/joyparty/entity"
 )
 
 // RegisterWithOauth 三方账号注册，参数
@@ -25,7 +22,7 @@ type RegisterWithOauth struct {
 
 // RegisterWithOauthHandler 三方账号注册
 type RegisterWithOauthHandler struct {
-	DB         *sqlx.DB                     `do:""`
+	Uow        adapter.UnitOfWork           `do:""`
 	Session    *service.SessionTokenService `do:""`
 	OauthToken *service.OauthTokenService   `do:""`
 }
@@ -39,21 +36,22 @@ func (h *RegisterWithOauthHandler) Handle(ctx context.Context, args RegisterWith
 	}
 
 	var events []any
-	if err = entity.TransactionX(ctx, h.DB, func(db entity.DB) error {
-		account, events, err = h.handle(
+	if doErr := h.Uow.Do(ctx, func(repos adapter.Repositories) error {
+		var handleErr error
+		account, events, handleErr = h.handle(
 			ctx, args, vendorUser,
-			service.NewAccountService(db),
-			infra.NewOauthRepository(db),
+			service.NewAccountService(repos.Accounts()),
+			repos.Oauths(),
 		)
-		return err
-	}); err != nil {
-		return
+		return handleErr
+	}); doErr != nil {
+		// 事务已回滚，不发布事件，也不生成会话凭证
+		return nil, "", doErr
 	}
 
 	event.Publish(events...)
 
-	sessionToken, err = h.Session.Generate(ctx, account)
-	if err != nil {
+	if sessionToken, err = h.Session.Generate(ctx, account); err != nil {
 		err = fmt.Errorf("generate session token, %w", err)
 	}
 	event.Publish(event.Login{
