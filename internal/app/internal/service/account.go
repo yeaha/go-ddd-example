@@ -7,10 +7,8 @@ import (
 
 	"ddd-example/internal/app/adapter"
 	"ddd-example/internal/domain"
-	"ddd-example/internal/infra"
 
 	"github.com/google/uuid"
-	"github.com/joyparty/entity"
 )
 
 // AccountService 账号逻辑
@@ -19,9 +17,12 @@ type AccountService struct {
 }
 
 // NewAccountService 构造函数
-func NewAccountService(db entity.DB) *AccountService {
+//
+// 账号仓库由调用方注入：普通调用使用依赖注入提供的实现，
+// 需要事务时使用 UnitOfWork 在事务内提供的同一套仓储。
+func NewAccountService(accounts adapter.AccountRepository) *AccountService {
 	return &AccountService{
-		Accounts: infra.NewAccountRepository(db),
+		Accounts: accounts,
 	}
 }
 

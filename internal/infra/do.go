@@ -8,4 +8,5 @@ var Providers = do.Package(
 
 	do.Lazy(AccountRepositoryProvider),
 	do.Lazy(OauthRepositoryProvider),
+	do.Lazy(UnitOfWorkProvider),
 )
