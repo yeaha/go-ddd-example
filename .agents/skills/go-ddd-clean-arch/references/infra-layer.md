@@ -20,14 +20,14 @@
 1. 仓储接收 `entity.DB`，使 `*sqlx.DB` 与 `*sqlx.Tx` 可复用 SQL 和行映射。事务还需单独处理缓存，见第 5 节。
 2. **行结构体（`*Row`）与领域对象物理隔离**：数据库表结构映射写在包内私有的 `xxxRow` 结构体上，使用 `jackc/pgtype` 类型处理 NULL 与 JSON 序列化，通过 `pkg/database` 辅助函数（`database.SetUUID`、`database.SetText`、`database.SetVarchar`、`database.SetTimestamptz`）赋值。
 3. **错误边界**：未命中转为对应领域哨兵；区分第 3 节两种查询 API。其余故障保留错误链，在可补充字段或操作信息时用 `%w` 包装。
-4. **预编译查询模板**：每个仓储文件顶部使用 `goqu.T((xxxRow{}).TableName())`、`sqlite().From(tableXxx).Prepared(true)` 和 `goqu.C("col_name")` 预定义表与字段表达式，查询统一生成参数化预编译 SQL（`Prepared(true)`），杜绝字符串拼接 SQL。
+4. **参数化查询**：用 `goqu.T`、`goqu.C` 定义表和列，用 `Prepared(true)` 生成带参数的 SQL，不拼接用户输入。
 
 ---
 
 ## 2. 基础行模型与 SQL 方言（`database.go`）
 
-- `init()` 为 `entity.DefaultCacher` 配置默认内存二级缓存（`cache.NewMemoryCache()`）。
-- `sqlite = sync.OnceValue(sqliteDialect)` 单例注册并获取开启了 `SupportsConflictUpdateWhere`、`SupportsReturn`、`SupportsWindowFunction` 的 `goqu` SQLite3 方言。
+- 启用二级缓存时，在初始化阶段配置对应的缓存实现。例如使用 `entity.DefaultCacher` 时，可为单进程服务配置内存缓存。
+- 注册与目标数据库匹配的 `goqu` 方言，按实际驱动验证占位符、冲突更新和返回列支持。下文的 `dialect` 指已配置的方言实例。
 - 以单个 `UUID` 为主键的标准业务表行结构体统一嵌入 `baseRow`，自动获得：
   - `id`（`db:"id,primaryKey"`）、`create_at`（`db:"create_at,refuseUpdate"`）、`update_at`（`db:"update_at"`）；
   - `BeforeInsert`（校验主键已存在并自动写入 `create_at`/`update_at` Unix 秒级时间戳）；
@@ -65,7 +65,7 @@ type baseRow struct {
 ```go
 var (
 	tableAccounts  = goqu.T((accountRow{}).TableName())
-	selectAccounts = sqlite().From(tableAccounts).Prepared(true)
+	selectAccounts = dialect.From(tableAccounts).Prepared(true)
 	colEmail       = goqu.C("email")
 )
 
@@ -172,7 +172,7 @@ func (r *oauthDBRepository) Bind(ctx context.Context, accountID uuid.UUID, vendo
 
 - 对启用共享缓存的表，事务内读走同一 `tx` 的直接查询（例如 `entity.GetRecord`），不读写共享缓存。写路径同样检查库的自动失效行为；需要时采用无缓存行映射或直接 SQL。
 - 记录事务修改的键，仅在 `TransactionX` 成功提交后失效；回滚丢弃待处理键。不要临时改进程级 `entity.DefaultCacher`。若要求强一致且无法处理并发回填，相关读取直接走数据库。
-- 下例只展示事务句柄装配。当前 `newAccountDBRepository(db)` 仍可能使用共享缓存；新增事务内主键读取前先实现上述旁路并补 [回滚回归测试](testing.md)。
+- 下例只展示事务句柄装配。示例中的 `newAccountDBRepository(db)` 仍可能使用共享缓存；新增事务内主键读取前先实现上述旁路并补 [回滚回归测试](testing.md)。
 
 ```go
 
@@ -202,7 +202,7 @@ func (u *unitOfWork) Do(ctx context.Context, fn func(ctx context.Context, repos 
 
 ## 6. 缓存适配器实现（`memory_cache.go`）
 
-实现 `adapter.Cacher` 接口（无论是 `patrickmn/go-cache` 本地缓存还是未来的 Redis 实现），**Key 不存在或已过期时统一返回 `domain.ErrMissingCache`**，使上层（如 `OauthTokenService`）无需感知底层缓存客户端类型即可统一做语义转换：
+实现 `adapter.Cacher` 接口（无论是 `patrickmn/go-cache` 本地缓存还是 Redis），**Key 不存在或已过期时统一返回 `domain.ErrMissingCache`**，使上层（如 `OauthTokenService`）无需感知底层缓存客户端类型即可统一做语义转换：
 
 ```go
 func (mc *memoryCache) Get(_ context.Context, key string) ([]byte, error) {

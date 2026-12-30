@@ -11,13 +11,14 @@ description: "Go DDD 与 Clean Architecture 服务端开发及代码评审规范
 - **旧服务彻底重写**：仅在明确要求整体重写时，对重写范围按新服务规范实施；保留约定的外部契约，不扩大到同仓其他服务。
 - **已有服务继续开发**（新增功能、模块、仓储、修复、局部重构）：默认沿用目标模块的技术栈和目录。先读 `go.mod`、相邻实现和测试，以实际调用为准。已有 GORM 就继续用 GORM，不另引 `joyparty/entity`，也不改造存量仓储。
 - 以上选择优先于参考中的框架要求。继续开发时，ORM、迁移、测试、路由和 DI 均遵循现有约定；仅对明确指定的部分换栈。确无先例时才按需采用团队选型。设计和委派时传递所选模式及技术栈，分层、参数校验与事务隔离仍须遵守。
-- 文档中的 Go 代码默认是模式片段，省略导入、辅助函数与无关字段。按目标模块路径和锁定版本实现，编译验证，不把示例视为现成文件。
+- Go 片段省略导入和辅助实现。示例中的业务模型、接口路径、错误码和数据库方言仅用于说明模式；先核对目标服务的契约、依赖版本与实际入口，再适配并编译验证。
 
 ## 设计和委派前确认（仅新建、彻底重写）
 
 先列出测试包、仓储构造签名和迁移路径，再写方案或分工。每个子任务附相关参考路径、下列适用约束及验收证据。与明确项目限制冲突时列出冲突和范围，不静默降级。
 
 - 目标服务全部 Go 测试用 Ginkgo v2 + Gomega，包含存量黑盒、工具和迁移测试。每包一个 suite；普通 TestXxx 用例为零。
+- 数据库集成测试和接口测试需要外部数据库、Redis 等服务时，由 Go 测试代码用 `github.com/ory/dockertest/v3` 或同类库启动并回收测试容器。设计时列出所需服务及初始化、隔离和清理方式。
 - 每个业务数据库仓储用 joyparty/entity 实际读写，接收 entity.DB，配合 goqu；UoW 用 entity.TransactionX。仅 sqlx 或仅声明依赖不合格。
 - internal/migrate/migrate.go 嵌入 scripts/*.sql，用 Goose Provider；首份 scripts/0001_init.sql，首行 `-- +goose Up`。独立交付 DDL 不另维护副本。
 
@@ -32,7 +33,7 @@ description: "Go DDD 与 Clean Architecture 服务端开发及代码评审规范
 | 路由、身份、请求校验、响应、错误码、异步订阅 | [HTTP 与表现层](references/http-and-presentation.md) |
 | 仓储、行映射、缓存、事务实现、Infra DI | [Infra](references/infra-layer.md) |
 | SQL 演进、连接、启动上下文、组装与关停 | [数据库迁移与 Bootstrap](references/database-migrate.md) |
-| 单测、仓储集成测试、E2E、验证命令 | [分层测试](references/testing.md) |
+| 单测、数据库集成测试、接口测试与 E2E、测试容器、验证命令 | [分层测试](references/testing.md) |
 
 ## 依赖与职责
 

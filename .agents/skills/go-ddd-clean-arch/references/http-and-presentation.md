@@ -15,7 +15,7 @@
 
 ## 1. HTTP 层整体结构（`internal/presentation/httpapi`）
 
-`httpapi` 包只承担 HTTP 协议适配职责：解析 HTTP 入参、读取/签发 Cookie、提取访问者上下文、调用 `app/handler`、输出标准 JSON 信封或抛出 `apiError`。包内文件按职责固定拆分：
+`httpapi` 包只承担 HTTP 协议适配职责。以下以使用 Cookie 认证、JSON 响应信封和 `apiError` 的服务为例，按职责组织文件：
 
 - `do.go`：暴露 `httpapi.Providers`，用 `do.Lazy(do.InvokeStruct[*xxxController])` 注册所有私有 Controller。
 - `server.go`：对外仅暴露 `NewHandler(injector do.Injector) http.Handler`，内部使用 `chi.NewRouter()` 挂载中间件与路由组。
@@ -73,14 +73,14 @@ func newRouter(ac *authController) chi.Router {
 
 所有 HTTP 入参解析统一走 `mustScanRequest(&req, r)`，不要在各个 Controller 方法里手写 `json.NewDecoder` 或 `r.URL.Query().Get(...)`：
 
-- **标签统一用 `json`**：`gorilla/schema` 初始化时已设置 `requestDecoder.SetAliasTag("json")` 和 `IgnoreUnknownKeys(true)`，因此同一份结构体用 `json:"field_name"` 即可同时兼容：
+- **复用 `json` 标签**：使用 `gorilla/schema` 时在初始化阶段调用 `requestDecoder.SetAliasTag("json")`，按接口契约决定是否 `IgnoreUnknownKeys(true)`。相同的 `json:"field_name"` 标签可用于：
   - `GET` / `DELETE`：自动解码 URL Query String；
   - `POST` / `PUT` / `PATCH`：根据 `Content-Type` 自动解码 `application/json`、`application/x-www-form-urlencoded` 或 `multipart/form-data`。
 - **双重校验**：解码无误后自动执行 `validatePayload(payload)`：
   1. 若结构体实现了 `Validate() error` 接口，先执行自定义校验；
   2. 再执行 `validator.v10`（启用 `WithRequiredStructEnabled()`）校验 `validate:"..."` 标签。
 - **失败即中止**：任何解码或校验失败，`mustScanRequest` 直接 `panic(errBadRequest.WrapError(err))`，由 `recoverer` 统一返回 HTTP `400` 与 `errno: 40000`。
-- **校验最终命令**：直接扫描 Handler 参数时先注入可信字段，`mustScanRequest` 已调用 `Validate()`，无需重复。若扫描的是 DTO，转换并补齐最终命令后，在 `Handle` 前执行 `if err := args.Validate(); err != nil { panic(errBadRequest.WrapError(err)) }`。
+- **校验最终命令**：直接扫描 Handler 参数时先注入可信字段，确认 `mustScanRequest` 对最终命令调用了 `Validate()` 后无需重复。若扫描的是 DTO，转换并补齐最终命令后，在 `Handle` 前执行 `if err := args.Validate(); err != nil { panic(errBadRequest.WrapError(err)) }`。
 - **路径参数**：使用 `chi.URLParam(r, "site")` 读取。
 
 ---
@@ -108,7 +108,7 @@ func newRouter(ac *authController) chi.Router {
 
 ## 5. 业务错误码与 `panic(apiError)` + `recoverer` 机制（`errors.go` & `middleware.go`）
 
-本仓库在 `httpapi` 包**内部**采用受控的 `panic(apiError)` + `recoverer` 模式来消除标准 `http.HandlerFunc` 中繁琐的错误处理样板代码。
+采用 `panic(apiError)` + `recoverer` 时，将抛出和恢复限制在 `httpapi` 包内，统一处理 `http.HandlerFunc` 的协议错误。
 
 ### 错误映射与末端日志
 

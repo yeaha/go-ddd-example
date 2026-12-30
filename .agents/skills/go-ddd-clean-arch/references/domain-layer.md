@@ -37,7 +37,7 @@ func (r QuantityRange) Validate() error {
 
 ## 字段赋值与规范化
 
-以下示例沿用本项目的邮箱大小写策略和已有的 `emailRegexp`。`ErrInvalidEmail` 是示例新增的领域错误，不假定目标包已经定义它。
+例如，若业务约定邮箱不区分大小写，可在赋值和查询前统一规范化。示例用 `emailRegexp` 表示符合业务规则的邮箱格式校验。
 
 ```go
 // errors.go

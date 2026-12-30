@@ -4,13 +4,14 @@
 
 ## 目录
 - [1. 全局测试工具链、分层分工与不重复原则](#1-全局测试工具链分层分工与不重复原则)
+  - [外部依赖与测试容器](#外部依赖与测试容器)
 - [2. Ginkgo 套件入口与通用写法约定](#2-ginkgo-套件入口与通用写法约定)
 - [3. Domain 领域层测试范式（纯单元测试）](#3-domain-领域层测试范式纯单元测试)
 - [4. App 业务层测试范式（聚焦 Service 纯逻辑；E2E 已覆盖的 Handler 不再重复测）](#4-app-业务层测试范式聚焦-service-纯逻辑e2e-已覆盖的-handler-不再重复测)
 - [5. HTTP 层单元测试范式（`httptest` + `DescribeTable`）](#5-http-层单元测试范式httptest--describetable)
 - [6. Infra 层集成测试范式（事务内执行，确保零副作用零残留）](#6-infra-层集成测试范式事务内执行确保零副作用零残留)
-  - [6.1 `infra_suite_test.go` 五项核心机制](#61-infra_suite_testgo-五项核心机制)
-  - [6.2 数据库仓储测试（强制在 `beginTestTx()` 事务中执行）](#62-数据库仓储测试强制在-begintesttx-事务中执行)
+  - [6.1 测试库初始化与资源隔离](#61-测试库初始化与资源隔离)
+  - [6.2 仓储测试的事务边界](#62-仓储测试的事务边界)
   - [6.3 特例：`UnitOfWork` 自身测试（真实提交/回滚 + 强制 `DeferCleanup` 零残留）](#63-特例unitofwork-自身测试真实提交回滚--强制-defercleanup-零残留)
 - [7. E2E 端到端测试范式（`test/e2e` 进程内真实服务 + `httpexpect`）](#7-e2e-端到端测试范式teste2e-进程内真实服务--httpexpect)
 
@@ -27,22 +28,25 @@
 - **Domain 层**：100% 纯单元测试，细致覆盖领域模型不变量与各种数据计算边界（edge cases）。
 - **App 业务层**：优先测试可独立验证的 Service 逻辑和 E2E 难触达的编排分支。
 - **HTTP 层**：仅针对通用协议组件（如 `scanRequest`）做表驱动单测，不为 Controller 接口重复造 Mock Handler 测试。
-- **Infra 层**：针对真实数据库验证 SQL 读写、二级缓存命中与失效；**所有数据库仓储集成测试必须放在数据库事务（`beginTestTx()`）中执行并在用例结束时无条件回滚，配合缓存重置，确保测试执行前后无副作用、无数据残留**。
+- **Infra 层**：用真实数据库验证读写，按需覆盖缓存命中与失效。每个仓储用例独立开事务并回滚；验证真实提交的场景见 §6.3。
 - **E2E 层**：除非用户明确要求，**E2E 测试主要覆盖 happy path 与常见业务/协议错误**（如基本参数校验失败、未登录、典型业务冲突），**不追求穷举细碎的 edge case**（细碎边界下沉到 Domain / Service / HTTP 基础组件单测中低成本验证）。
 
-- **运行全部内部单测与 Infra 集成测试（多进程并发 + 全随机顺序）**：
-  ```bash
-  make test
-  # 等价于: go tool ginkgo -r -p --randomize-all --randomize-suites --keep-going --no-color ./internal/
-  ```
-- **运行端到端黑盒 API 测试**：
-  ```bash
-  make test-e2e
-  # 等价于: go tool ginkgo -r -p --randomize-all --randomize-suites --keep-going --timeout=2m --succinct --no-color ./test/e2e/
-  ```
-- **定向跑单个包**：`go tool ginkgo -p ./internal/infra/` 或 `go test ./internal/domain/...`。
+### 执行与并行验证
 
-> **并发与随机约束**：由于默认开启 `-p`（多进程并行）和 `--randomize-all`，**任何测试严禁依赖用例执行先后顺序，严禁共享未隔离的可变全局状态或固定唯一键（如跨进程写死同一个邮箱而不回滚）**。
+先查目标服务的测试脚本和 CI 配置，确认包路径、构建标签和 E2E 入口。若项目定义了 `make test`、`make test-e2e`，按实际目标执行；否则在模块目录运行 `go test -count=1 ./...`，另跑需要专门参数的套件。
+
+使用 Go 工具链管理 Ginkgo CLI 时，可用 `go tool ginkgo -r -p --randomize-all --randomize-suites ./internal/` 验证并行与随机顺序（替换为实际测试目录）。用例之间不依赖执行顺序，不共享未隔离的可变状态或唯一键。
+
+### 外部依赖与测试容器
+
+数据库集成测试和接口测试（含 E2E）需要 PostgreSQL、MySQL、Redis 等独立服务时，由 Go 测试套件用 `github.com/ory/dockertest/v3` 或项目已有的同类库启动临时容器。不要要求开发者或 CI 预先启动服务、手工建库或提供共享实例的连接串。纯单测不启容器；项目本身使用 SQLite 或进程内缓存时，直接创建临时库或独立缓存实例。
+
+1. **按需启动**：只启动本套件用到的服务，固定与目标服务兼容的镜像版本，使用动态映射端口和测试专用凭证。每个容器创建成功后立即注册清理，即使后续初始化失败也能回收。
+2. **等待就绪并初始化**：用实际客户端限时重试数据库 `PingContext` 或 Redis `PING`，不靠固定休眠。把容器返回的地址和凭证注入测试配置，复用项目迁移入口建表，按需准备初始数据；应用启动已执行迁移时不重复执行。
+3. **隔离并行用例**：Ginkgo 并行共享容器时，由 `SynchronizedBeforeSuite` 的进程 1 负责启动；仓储测试向各进程分发连接信息，接口测试由进程 1 启动应用后只分发 `baseURL`。数据库按 §6、§7 隔离；Redis 按用例使用唯一键前缀，只清理本用例的键，避免清空共享实例。
+4. **逆序回收**：用 `DeferCleanup` 等套件钩子先关应用和客户端，所有进程使用结束后由创建方销毁容器。启动、就绪或清理失败时报告具体原因，不静默跳过或回退到开发库。
+
+**验收**：在有可用容器运行时和所需镜像（或可拉取镜像）、未预启动数据库或 Redis 的环境中，直接运行项目测试命令。确认连续运行不互相污染，结束后无本次测试遗留的容器。
 
 ---
 
@@ -63,7 +67,7 @@
    func TestDomain(t *testing.T) {
        RegisterFailHandler(Fail)
        RunSpecs(t, "Domain Suite")
-   }
+以邮箱赋值为例：
    ```
 3. **辅助函数必须标注 `GinkgoHelper()`**：所有在测试内封装的构造器或断言辅助函数（如 `newAccount`、`createAccount`、`beginTestTx`、`expectErrno`），第一行统一写 `GinkgoHelper()`，保证断言失败时报错行号指向调用处而非辅助函数内部。
 
@@ -145,31 +149,20 @@ DescribeTable("scanning an http request into a payload",
 
 ## 6. Infra 层集成测试范式（事务内执行，确保零副作用零残留）
 
-`internal/infra` 测试直接连接执行过真实 `migrate.Execute` 的临时数据库，**绝不使用 SQL Mock**。
+使用与目标服务相同的数据库引擎和迁移入口验证真实读写，不用 SQL Mock 或其他数据库替代。
 
-**核心铁律**：**数据库仓储（Repository）集成测试必须放在独立的数据库事务中执行，并在每个测试用例（Spec）结束时无论成功或失败一律自动回滚，确保执行前后对数据库零副作用、零数据残留**（即使多个 Spec 使用完全相同的固定常量如 `test@test.com`，在随机顺序和重复执行下也互不污染）。
+### 6.1 测试库初始化与资源隔离
 
-### 6.1 `infra_suite_test.go` 五项核心机制
+1. **准备测试库**：按 §1 为外部数据库启动容器，从映射地址构造测试连接串；嵌入式数据库按套件创建独立临时库。只在测试环境中注入这些连接信息。
+2. **迁移与连接**：每个独立测试库初始化一次。并行共享时先完成迁移，再让各进程建立自己的连接池；关闭所有连接后再销毁测试库。
+3. **隔离缓存**：数据库回滚不会清除缓存。使用进程内缓存时为各用例提供独立实例；使用 Redis 时隔离键空间。验证回滚后的缓存行为时，保留同一用例内的缓存状态。
+4. **限制等待时间**：为数据库操作和用例设置超时。按所用驱动处理锁竞争，例如使用 `go-sqlite3` 共享临时文件库且存在读写锁升级冲突时，可配置 `_txlock=immediate` 和有界锁等待。
 
-扩展 `infra` 测试时核对以下五项：
+### 6.2 仓储测试的事务边界
 
-1. **`SynchronizedBeforeSuite` 一次迁移、多进程共享**：
-   - 阶段 1（仅进程 1 执行）：`os.MkdirTemp` 创建临时目录，建立文件库并运行 `migrate.Execute(context.Background(), db.DB, migrate.FS, "scripts")`，关闭迁移连接后把 `dbPath` 广播给所有并行 Ginkgo 进程，并用 `DeferCleanup` 在所有进程结束后删除临时目录。
-   - 阶段 2（所有进程执行）：各自打开指向该 `dbPath` 的 `testDB` 并在 `DeferCleanup` 中关闭。
-2. **测试 DSN 追加 `_txlock=immediate`**：
-   在生产 DSN 参数基础上追加 `&_txlock=immediate`，使多进程并发开启事务时在 `BEGIN` 阶段就排队获取写锁（走 `_timeout=5000` 等待），避免“先读后写”锁升级直接触发 `SQLITE_BUSY (database is locked)`。
-3. **每个 Spec 重置 `entity.DefaultCacher`**：
-   `joyparty/entity` 的内存二级缓存不受数据库事务回滚控制！必须在全局 `BeforeEach` 中重置 `entity.DefaultCacher = cache.NewMemoryCache()`，防止下一个 Spec 从缓存读到上一个已回滚 Spec 留下的脏数据。
-4. **`beginTestTx()` 禁止绑定 `SpecContext`**：
-   开启测试事务必须用无上下文的 `testDB.Beginx()`（而非 `BeginTxx(ctx, ...)`），并在 `DeferCleanup` 中 `Expect(tx.Rollback()).To(Succeed())`。若绑定了 Ginkgo 的 `SpecContext`，节点函数一返回 Ginkgo 就会取消 `ctx`，导致 `database/sql` 异步回滚并扰乱手动 `DeferCleanup` 断言。
-5. **所有数据库 `It` 节点附带 `specTimeout`**：
-   `const specTimeout = SpecTimeout(10 * time.Second)` 作为 `It(..., func(ctx SpecContext) { ... }, specTimeout)` 的装饰器传入，遇到锁死时快速暴露而非无限挂起。
+每个 Spec 开启独立事务，将事务句柄而非连接池传给仓储，立即注册清理，无论成功或失败都回滚。确认所有受测读写均使用该事务。
 
-### 6.2 数据库仓储测试（强制在 `beginTestTx()` 事务中执行）
-
-编写任何 `*Repository` 集成测试时：
-1. **禁止直接把全局 `*sqlx.DB`（`testDB`）传给仓储实例**：必须在 `BeforeEach` 中调用 `beginTestTx()` 开启 Spec 级事务，将返回的 `*sqlx.Tx`（满足 `entity.DB` 接口）注入仓储构造函数（如 `newAccountDBRepository(beginTestTx())`、`NewOauthRepository(beginTestTx())`）。
-2. **自动回滚 + 缓存隔离双保险**：`beginTestTx()` 内部通过 `DeferCleanup(func() { Expect(tx.Rollback()).To(Succeed()) })` 保证 Spec 退出即彻底回滚数据库变更；同时配合套件级 `BeforeEach` 重置 `entity.DefaultCacher`，实现**存储层与内存缓存层双重的零副作用、零残留**。
+例如使用 Ginkgo 和 sqlx 时，可在 `BeforeEach` 中调用 `beginTestTx()`：用 `testDB.Beginx()` 开启事务，注册 `DeferCleanup(func() { Expect(tx.Rollback()).To(Succeed()) })` 并返回 `*sqlx.Tx`。不要把跨节点的事务绑定到 `BeforeEach` 的短生命周期 `SpecContext`，否则可能提前回滚。下面的 `specTimeout` 表示套件设置的 `SpecTimeout`。
 
 组织层级采用 `Describe("方法名")` -> `When("存在 / 不存在条件")` -> `It("预期行为")`：
 
@@ -200,11 +193,11 @@ var _ = Describe("accountDBRepository", func() {
 
 ### 6.3 特例：`UnitOfWork` 自身测试（真实提交/回滚 + 强制 `DeferCleanup` 零残留）
 
-唯有测试 `UnitOfWork` 组件自身的“事务提交/回滚机制”时，因被测对象内部自己管理事务边界（需要传入 `*sqlx.DB` 验证 Commit 真正生效），无法外包一层 `beginTestTx()`。为同样严守**执行前后无副作用无残留**原则，必须：
-1. 使用每次随机生成的唯一标识（如 `email = uuid.NewString() + "@test.com"`）避免多进程冲突；
-2. 在 `BeforeEach` 中注册 `DeferCleanup` 用 `testDB.Exec("DELETE FROM ...")` 主动清理本 Spec 提交的记录；
+测试 `UnitOfWork` 的提交和回滚时，让被测组件自行管理事务，不再套一层测试事务：
+1. 每次生成唯一标识，避免并行冲突；
+2. 提前注册 `DeferCleanup`，按标识清理该用例提交的记录；
 3. 同时编写**正常提交用例**（事务外新建仓储实例确认多表写入均已落盘）与**错误回滚用例**（闭包末尾返回哨兵错误，事务外查询确认前面已执行的多表写入全部回滚为 `ErrAccountNotFound`）。
-4. **缓存回归**：在同一个 Spec 内，事务内 `Create` → 按主键 `Find` 确认可读 → 返回哨兵触发回滚。事务外不重置缓存，用新仓储按同一主键 `Find` 应得到 `domain.ErrAccountNotFound`。只查邮箱会绕过主键缓存。对更新另测回滚仍读旧值、提交后读到新值。
+4. **启用主键缓存时**：在同一个 Spec 内，事务内 `Create` → 按主键 `Find` 确认可读 → 返回哨兵触发回滚。事务外不重置缓存，用新仓储按同一主键 `Find` 应得到 `domain.ErrAccountNotFound`。只查邮箱会绕过主键缓存。对更新另测回滚仍读旧值、提交后读到新值。
 
 ---
 
@@ -213,10 +206,9 @@ var _ = Describe("accountDBRepository", func() {
 `test/e2e` 直接验证从 HTTP 协议层、`bootstrap` DI 组装、`app` 用例编排、`infra` 存储到数据库迁移的完整闭环。
 
 ### 7.1 `e2e_suite_test.go` 标准基建
-1. **进程 1 启动单个共享 HTTP 服务**：
-   - 在 `SynchronizedBeforeSuite` 阶段 1 中静默服务日志（`slog.NewTextHandler(io.Discard, nil)`），创建临时 `DBDir`，配置 `opt.HTTP.Addr = "127.0.0.1:0"`（内核分配空闲随机端口）；
-   - 本仓库调用 `bootstrap.New(opt)` 再 `app.Start(ctx)`；若目标工程采用新服务签名，则用 `bootstrap.New(ctx, opt)`。`ctx` 的生命周期覆盖整个 Suite，不绑定短生命周期的初始化节点。用 `DeferCleanup` 关停应用并删除临时目录。
-   - 将 `"http://" + addr` 广播到所有并行测试进程的 `baseURL`。
+1. **启动测试服务**：
+   - 按 §1 准备依赖，在构造应用前注入测试配置。调用目标服务实际提供的启动入口，监听本地随机端口（如 `127.0.0.1:0`），从实际监听地址构造 `baseURL`。
+   - 应用上下文覆盖整个套件，不绑定短生命周期的初始化节点。注册清理时确保先停应用，再释放依赖。并行共享服务时由进程 1 启动并分发 `baseURL`。
 2. **每个 Spec 独立的客户端与 CookieJar（`newExpect()`）**：
    ```go
    func newExpect() *httpexpect.Expect {
@@ -232,14 +224,14 @@ var _ = Describe("accountDBRepository", func() {
    ```
    - 在 `BeforeEach` 中 `e = newExpect()` 代表当前测试访客；
    - 当需要模拟“提前注册好账号，但当前访客尚未登录”时，用一次性客户端 `registerAccount(newExpect(), email, password)` 完成预置，再用当前未携带 Cookie 的 `e` 测登录或越权拦截。
-3. **并行数据隔离**：由于所有 E2E 进程共享同一个运行中的服务与数据库，测试数据不走事务回滚，所有唯一字段（如邮箱、用户名）必须调用 `uniqueEmail()`（基于 `uuid.NewString()`）动态生成。
+3. **并行数据隔离**：通过 HTTP 发出的请求通常使用应用自己的事务。共享测试库时，为每个用例生成独立的业务标识（例如带随机后缀的邮箱），不要依赖测试进程中的事务回滚。
 
 ### 7.2 E2E 用例范围控制（Happy Path + 常见错误，克制 Edge Cases）
 
-新增 HTTP 接口时，在 `test/e2e/<module>_test.go` 围绕以下核心场景保持精炼：
+按实际接口契约断言状态码、响应体与业务结果。以下以使用 `errno` 和 Cookie 的账号服务为例：
 - **Happy Path（成功主路径）**：验证 HTTP 状态码（如 `200`/`201`）、`errno == 0`、`data` 核心字段及关键状态闭环（例如注册/登录后 `GET /session` 可获取身份，退出后会话失效，修改密码后新密码可登录而旧密码被拒）；
 - **常见错误路径**（点到即止，验证链路打通即可）：
   - 典型参数错误（如缺少必填字段或明显格式错误返回 `400` / `40000`，挑选 1~2 个代表性 `Entry` 即可，无需在 E2E 穷举所有正则边界）；
   - 常见鉴权拦截（受 `DenyAnonymous` 保护的接口匿名访问返回 `401` / `40001`）；
-   - 登录密码错误或账号不存在：`POST /session` → `401 / 40001`；修改密码时旧密码错误：`PUT /my/password` → `406 / 40003`。
-   - 重复注册 `409 / 40002`，不支持的 OAuth 站点 `404 / 40004`。
+  - 登录密码错误或账号不存在：`POST /session` → `401 / 40001`；修改密码时旧密码错误：`PUT /my/password` → `406 / 40003`。
+  - 重复注册 `409 / 40002`，不支持的 OAuth 站点 `404 / 40004`。

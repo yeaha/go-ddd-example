@@ -8,18 +8,18 @@
   - [1.2 SQL 脚本命名与编写规范（`internal/migrate/scripts/`）](#12-sql-脚本命名与编写规范internalmigratescripts)
 - [2. 数据库连接与 `bootstrap` 启动组装（`internal/bootstrap`）](#2-数据库连接与-bootstrap-启动组装internalbootstrap)
   - [2.1 进程级 `ctx` 的创建与全链路向下传递](#21-进程级-ctx-的创建与全链路向下传递)
-  - [2.2 DSN 参数与 `db.Unsafe()` 约定](#22-dsn-参数与-dbunsafe-约定)
+  - [2.2 连接参数与行映射](#22-连接参数与行映射)
   - [2.3 启动迁移、DI 组装与优雅关停顺序](#23-启动迁移di-组装与优雅关停顺序)
 
 ---
 
 ## 1. 数据库迁移机制（`internal/migrate`）
 
-项目采用**编译期嵌入 SQL 脚本 + 进程启动自动执行升级**的自包含迁移方式，不依赖外部容器预跑命令行工具，保证生产服务、`infra` 集成测试和 `e2e` 测试使用完全一致的建表演进路径。
+将 SQL 脚本嵌入二进制，生产启动、仓储集成测试和接口测试共用同一套迁移。方言与驱动按目标数据库选择。
 
 ### 1.1 `embed.FS` + `goose.NewProvider` 执行器
 
-`internal/migrate/migrate.go` 使用 Go 标准库 `//go:embed scripts/*` 导出 `migrate.FS`，并通过 `goose/v3` 的无全局状态 API `goose.NewProvider`（而非修改包级全局 dialect 的旧式 `goose.Up`）执行迁移，支持并发测试安全调用：
+在 `internal/migrate/migrate.go` 中通过 `//go:embed scripts/*` 导出 `migrate.FS`，用 `goose.NewProvider` 避免修改全局方言。示例以 PostgreSQL 演示单一数据库的选型，使用其他数据库时替换方言和对应的 SQL。
 
 ```go
 // FS 数据库迁移文件
@@ -34,7 +34,7 @@ func Execute(ctx context.Context, db *sql.DB, dir fs.FS, path string) error {
 		return fmt.Errorf("read dir, %w", err)
 	}
 
-	provider, err := goose.NewProvider(goose.DialectSQLite3, db, sub)
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, sub)
 	if err != nil {
 		return fmt.Errorf("new provider, %w", err)
 	}
@@ -50,17 +50,17 @@ func Execute(ctx context.Context, db *sql.DB, dir fs.FS, path string) error {
 
 ### 1.2 SQL 脚本命名与编写规范（`internal/migrate/scripts/`）
 
-唯一源：`internal/migrate/migrate.go` + `internal/migrate/scripts/0001_init.sql`。文件名匹配 `^[0-9]{4}_[a-z][a-z0-9_]*[.]sql$`，从 0001 顺增且不重号。禁止以 schema.sql 或自写拆句执行器替代。PostgreSQL 用 `goose.DialectPostgres`，不照搬 SQLite 方言。
+唯一源：`internal/migrate/migrate.go` + `internal/migrate/scripts/0001_init.sql`。文件名匹配 `^[0-9]{4}_[a-z][a-z0-9_]*[.]sql$`，从 0001 顺增且不重号。禁止以 schema.sql 或自写拆句执行器替代。
 独立 DDL 直接交付编号脚本或从同源生成；历史数据导出只含数据，不进入 scripts。生产、测试和初始化命令共用 Execute；验证空库升级、再次启动无重复执行、导入后可读。
 
 1. **文件名格式**：`<4位零填充递增序号>_<模块或变更简述>.sql`，例如：
-   - `0001_users.sql`
+   - `0001_init.sql`
    - `0002_oauth.sql`
    - `0003_add_account_profile.sql`
    **严禁修改或重排已提交的历史迁移文件**；任何表结构演进（加表、加列、加索引）一律新建下一个序号的 `.sql` 文件。
 2. **Goose 指令头**：文件首行必须声明 `-- +goose Up`（若包含含分号的复杂存储过程/触发器块，再包裹 `-- +goose StatementBegin` / `-- +goose StatementEnd`）。
-3. **字段与表设计约定**（与 `infra` 层 `baseRow` / `pgtype` 对齐）：
-   - 单主键实体表使用 `id character(36) primary key` 存放 UUID 字符串；
+3. **字段与表设计**：按实际方言、索引需求与行映射能力选择列类型。以下为账号表设计示例：
+   - UUID 可使用数据库原生类型或与驱动兼容的字符串列；
    - 复合主键关联表显式声明 `primary key (col_a, col_b)`（供 `entity.Upsert` 识别冲突目标）；
    - 审计时间戳统一命名为 `create_at int not null` 与 `update_at int not null`（存放 Unix 秒级时间戳）；
    - 低频查询、无需单独建索引的聚合内部附属属性（如盐值、偏好开关）可收纳到 `setting json` 列，对应 `infra` 中的 `pgtype.JSON`；
@@ -86,7 +86,7 @@ create unique index if not exists accounts_email_ukey on accounts(email);
 
 ### 2.1 进程级 `ctx` 的创建与全链路向下传递
 
-**本仓库现状**：`cmd/server/main.go` 与 E2E 都调用 `bootstrap.New(opt)`。当前构造函数用 `context.Background()` 执行迁移，`main` 在构造后才创建信号上下文传入 `app.Run(ctx)`，HTTP 服务没有设置 `BaseContext`。只扩展业务时保持既有签名。
+**已有服务**：先核对进程入口、应用构造函数和 E2E 的调用方式，确认连接、迁移、请求与后台任务分别继承哪个上下文。局部扩展保持已有启动签名。
 
 **新服务目标**：在连接与迁移之前创建信号上下文。若明确要求迁移已有 API，同步更新构造函数、所有调用点及测试，不能只改一端。
 
@@ -103,22 +103,17 @@ return app.Run(ctx)
 
 构造期用 `PingContext(ctx)` 和 `migrate.Execute(ctx, ...)`；运行期将上下文传给 `observer.Start(ctx)` 和日志。若通过 `http.Server.BaseContext` 继承退出信号，请求也会立即取消；要求在途请求自然完成时，将请求生命周期与退出信号分离。关停使用独立且有超时的上下文。
 
-### 2.2 DSN 参数与 `db.Unsafe()` 约定
+### 2.2 连接参数与行映射
 
-1. **SQLite 生产 DSN 标准参数**（`getDBDSN`）：
-   ```text
-   <file>?mode=rwc&_timeout=5000&_journal=WAL&_sync=NORMAL&_encoding=UTF-8&_fk=1
-   ```
-   开启 WAL 日志模式、外键约束（`_fk=1`）和 5000ms 锁等待超时。
-2. **迁移后切换 `db = db.Unsafe()`**：
-   在 `migrate.Execute(...)` 执行完毕后、注入 DI 容器之前，调用 `db = db.Unsafe()`，使 `sqlx` 在表后续新增了尚未映射到旧结构体字段的列时不因冗余列报错，保持与 `joyparty/entity` 的兼容行为。
+- 按驱动和部署环境选择连接参数。外部数据库使用目标服务的连接配置，嵌入式文件库再考虑路径、锁等待和日志模式。
+- `sqlx` 查询优先明确列名并维护行映射。仅当确需兼容额外列时才使用 `db.Unsafe()`，避免掩盖列名错误。核对生产与测试连接的扫描策略，新增列后验证旧数据仍可读取。
 
 ### 2.3 启动迁移、DI 组装与优雅关停顺序
 
 以下是新服务的组装顺序：
-1. 校验必填配置项（如 `DBDir`、`HTTP.Addr`）；
-2. 调用 `database.NewDB(...)` 建立连接，并立刻挂载 `defer func() { if err != nil { _ = db.Close() } }()` 防止后续初始化失败泄漏连接；
-3. 将进程级 `ctx` 传入 `migrate.Execute(ctx, db.DB, migrate.FS, "scripts")` 完成数据库自动升级，随后 `db = db.Unsafe()`；
+1. 校验必填配置项（如数据库连接信息、HTTP 监听地址）；
+2. 建立数据库连接，注册初始化失败时的关闭逻辑；
+3. 将进程级 `ctx` 传入 `migrate.Execute(ctx, db.DB, migrate.FS, "scripts")` 完成数据库升级；
 4. 构造外部客户端（如 `oauth.Clients`）；
 5. 构建 `do.Injector`：
    ```go
