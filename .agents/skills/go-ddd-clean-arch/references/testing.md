@@ -1,5 +1,7 @@
 # 各层测试代码范式
 
+> 继续开发时沿用目标模块现有技术栈；以下框架要求不构成换栈指令。
+
 ## 目录
 - [1. 全局测试工具链、分层分工与不重复原则](#1-全局测试工具链分层分工与不重复原则)
 - [2. Ginkgo 套件入口与通用写法约定](#2-ginkgo-套件入口与通用写法约定)
@@ -16,7 +18,10 @@
 
 ## 1. 全局测试工具链、分层分工与不重复原则
 
-全工程统一使用 **Ginkgo v2**（BDD 测试框架，通过 `go.mod` 的 `tool github.com/onsi/ginkgo/v2/ginkgo` 托管版本）+ **Gomega**（断言库）+ **httpexpect v2**（E2E HTTP 流式断言）。
+新建或彻底重写的服务统一使用 **Ginkgo v2**（BDD 测试框架，通过 `go.mod` 的 `tool github.com/onsi/ginkgo/v2/ginkgo` 托管版本）+ **Gomega**（断言库）。REST 接口测试优先在 Ginkgo 的 `It` 中用 `github.com/gavv/httpexpect/v2` 发请求并断言状态码及响应内容（见 §7.1），如 `newExpect().GET("/session").Expect().Status(http.StatusUnauthorized)`。协议组件单测仍可用 `httptest`。
+
+彻底重写先枚举目标服务所有 `*_test.go`（包括 test/、CLI 和导出工具），逐包保留旧场景与断言。仅 `<pkg>_suite_test.go` 可有一个 `TestXxx(t *testing.T)`，只注册失败处理和 RunSpecs。测试逻辑用 `It` / `DescribeTable`；TestMain 初始化迁到套件钩子，辅助函数用 GinkgoHelper。
+例：`TestExportImport` → `It("导出数据导入新库后可读", func() { ... })`；禁止在已有 suite 旁新增普通 TestXxx。仅生产禁止第三方依赖时验证产物依赖；若测试也受限，先明确授权范围。
 
 ### 各层测试边界与反冗余原则
 - **Domain 层**：100% 纯单元测试，细致覆盖领域模型不变量与各种数据计算边界（edge cases）。

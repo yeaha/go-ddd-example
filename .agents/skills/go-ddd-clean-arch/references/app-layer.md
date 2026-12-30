@@ -1,5 +1,7 @@
 # App 业务层代码范式（`internal/app`）
 
+> 继续开发时沿用目标模块现有技术栈；以下框架要求不构成换栈指令。
+
 ## 目录
 - [1. 业务层内部结构与职责边界](#1-业务层内部结构与职责边界)
 - [2. Adapter：技术隔离与依赖反转（`internal/app/adapter`）](#2-adapter技术隔离与依赖反转internalappadapter)
@@ -80,14 +82,15 @@ type UnitOfWork interface {
 
 ### 3.1 单一职责与唯一 `Handle` 方法规范
 
-1. **单一职责（一用例一文件一 Handler）**：
-   - 按具体业务动作拆分为独立文件与结构体，例如 `register.go` (`RegisterHandler`)、`login_with_email.go` (`LoginWithEmailHandler`)、`change_password.go` (`ChangePasswordHandler`)，绝不把多个操作塞进一个臃肿的 `AccountHandler`。
+1. **单一职责（一用例一 Handler，不要求一文件）**：
+   - 同一领域模型的简单 CRUD 可同文件，如 `repo_crud.go` 中的 `GetRepoHandler` 和 `ListReposHandler`。各自保留独立类型和 `Handle`；不要合成多方法的 `RepoHandler`。涉及跨仓储事务、事件或复杂编排的用例单独拆文件。
 2. **原则上只暴露唯一的公开方法 `Handle`**：
    - 方法名固定为 `Handle`，签名为 `Handle(ctx context.Context, args <Cmd>) (<Result>, error)`（若入参仅为单个基础类型或领域对象，如 `payload string` 或 `account *domain.Account`，可直接作为第二参数传入）。
    - 辅助拆分的子步骤一律定义为包内私有方法（小写开头，如 `findAccount`、`handle`）。
 3. **用例边界**：例如注册后需要登录时，复用 `SessionTokenService.Generate` 而不是调用登录 Handler，避免嵌套事务和重复发事件。
 4. **参数结构体约定**：
    - 与 Handler 同文件定义同名命令结构体（去掉 `Handler` 后缀，如 `ChangePassword`、`VerifyOauth`）。
+   - 参数结构体将必填、范围和跨字段完整性检查封装为 `Validate() error`，不修改参数、不做 I/O。HTTP、MCP、定时任务等入口组装完整参数后先校验，失败不得调用 `Handle`。依赖外部状态的判断留在用例，领域不变量由领域模型维护。
    - 允许携带 `json` 与 `validate` 标签供表现层直接扫描入参；但由表现层从认证上下文/路由构造注入、**禁止客户端从请求体传入**的字段（如 `Account *domain.Account`、`Client oauth.Client`、`Query url.Values`）必须标注 `json:"-"`。
 5. **依赖声明**：用带 `do:""` 标签的导出字段注入 `adapter.*` 接口或 `*service.*`。
 
@@ -97,8 +100,15 @@ type UnitOfWork interface {
 // ChangePassword 替换密码参数
 type ChangePassword struct {
 	Account     *domain.Account `json:"-"` // 由表现层认证上下文注入
-	NewPassword string          `json:"new_password" validate:"required"`
-	OldPassword string          `json:"old_password" validate:"required"`
+	NewPassword string          `json:"new_password"`
+	OldPassword string          `json:"old_password"`
+}
+
+func (a ChangePassword) Validate() error {
+	if a.Account == nil || a.OldPassword == "" || a.NewPassword == "" {
+		return errors.New("修改密码参数不完整")
+	}
+	return nil
 }
 
 // ChangePasswordHandler 替换密码用例（对外仅暴露 Handle）

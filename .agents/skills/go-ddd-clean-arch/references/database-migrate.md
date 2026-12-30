@@ -1,5 +1,7 @@
 # 数据库迁移与 Bootstrap 组装范式
 
+> 继续开发时沿用目标模块现有技术栈；以下框架要求不构成换栈指令。
+
 ## 目录
 - [1. 数据库迁移机制（`internal/migrate`）](#1-数据库迁移机制internalmigrate)
   - [1.1 `embed.FS` + `goose.NewProvider` 执行器](#11-embedfs--goosenewprovider-执行器)
@@ -47,6 +49,9 @@ func Execute(ctx context.Context, db *sql.DB, dir fs.FS, path string) error {
 > **设计要点**：`Execute` 接收抽象的 `db *sql.DB`（从 `*sqlx.DB` 取 `db.DB` 传入）和 `dir fs.FS, path string`，既支持生产代码传入 `(ctx, db.DB, migrate.FS, "scripts")`，也方便测试在需要时传入自定义的内存 `fstest.MapFS`。
 
 ### 1.2 SQL 脚本命名与编写规范（`internal/migrate/scripts/`）
+
+唯一源：`internal/migrate/migrate.go` + `internal/migrate/scripts/0001_init.sql`。文件名匹配 `^[0-9]{4}_[a-z][a-z0-9_]*[.]sql$`，从 0001 顺增且不重号。禁止以 schema.sql 或自写拆句执行器替代。PostgreSQL 用 `goose.DialectPostgres`，不照搬 SQLite 方言。
+独立 DDL 直接交付编号脚本或从同源生成；历史数据导出只含数据，不进入 scripts。生产、测试和初始化命令共用 Execute；验证空库升级、再次启动无重复执行、导入后可读。
 
 1. **文件名格式**：`<4位零填充递增序号>_<模块或变更简述>.sql`，例如：
    - `0001_users.sql`

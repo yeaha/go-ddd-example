@@ -7,9 +7,19 @@ description: "Go DDD 与 Clean Architecture 服务端开发及代码评审规范
 
 ## 适用范围
 
-- **已有服务**：先读 `go.mod`、相邻实现和测试，确认真实签名、协议及验证命令。沿用现有技术栈和目录；局部需求不顺带迁移框架、启动 API 或历史数据。发现规范偏差时说明影响，另列迁移建议。
-- **新建服务**：按下述团队约定选型，只创建当前用例需要的层。参考中的账号、SQLite 和 OAuth 是示例，不是必建模块。
+- **新建服务**：按下述团队技术栈选型，只创建当前用例需要的层。
+- **旧服务彻底重写**：仅在明确要求整体重写时，对重写范围按新服务规范实施；保留约定的外部契约，不扩大到同仓其他服务。
+- **已有服务继续开发**（新增功能、模块、仓储、修复、局部重构）：默认沿用目标模块的技术栈和目录。先读 `go.mod`、相邻实现和测试，以实际调用为准。已有 GORM 就继续用 GORM，不另引 `joyparty/entity`，也不改造存量仓储。
+- 以上选择优先于参考中的框架要求。继续开发时，ORM、迁移、测试、路由和 DI 均遵循现有约定；仅对明确指定的部分换栈。确无先例时才按需采用团队选型。设计和委派时传递所选模式及技术栈，分层、参数校验与事务隔离仍须遵守。
 - 文档中的 Go 代码默认是模式片段，省略导入、辅助函数与无关字段。按目标模块路径和锁定版本实现，编译验证，不把示例视为现成文件。
+
+## 设计和委派前确认（仅新建、彻底重写）
+
+先列出测试包、仓储构造签名和迁移路径，再写方案或分工。每个子任务附相关参考路径、下列适用约束及验收证据。与明确项目限制冲突时列出冲突和范围，不静默降级。
+
+- 目标服务全部 Go 测试用 Ginkgo v2 + Gomega，包含存量黑盒、工具和迁移测试。每包一个 suite；普通 TestXxx 用例为零。
+- 每个业务数据库仓储用 joyparty/entity 实际读写，接收 entity.DB，配合 goqu；UoW 用 entity.TransactionX。仅 sqlx 或仅声明依赖不合格。
+- internal/migrate/migrate.go 嵌入 scripts/*.sql，用 Goose Provider；首份 scripts/0001_init.sql，首行 `-- +goose Up`。独立交付 DDL 不另维护副本。
 
 ## 按需加载
 
@@ -34,7 +44,7 @@ infra → app/adapter（实现端口）
 ```
 
 - `internal/domain` 只维护业务数据和不变量，不依赖外层。实体、聚合根和值对象尽量实现 `Validate() error`，用代码显式固定数据完整性约束。`app/adapter` 定义存储等端口，使多个领域包不必反向导入仓储。
-- 表现层经 `app/handler` 执行业务。一个用例一个 `Handle`，Handler 不互调；共享流程或内聚机制放在 `app/internal/service`，由 Go 的 `internal` 边界隔离。
+- 表现层经 `app/handler` 执行业务。一用例一 Handler，互不调用；同模型简单 CRUD 可同文件。调用方先执行参数结构体的 `Validate() error`，通过后才调用 `Handle`；共享流程或内聚机制放在 `app/internal/service`，由 Go 的 `internal` 边界隔离。
 - `infra` 实现端口并转换行模型和底层错误。事务只用回调提供的仓储，隔离共享缓存，提交成功后才发布事件。
 - `bootstrap` 作为组合根连接各层并管理生命周期。无业务语义的通用组件放入 `pkg/` 下的具名子包。
 
@@ -48,17 +58,17 @@ infra → app/adapter（实现端口）
 
 - **依赖注入**：`github.com/samber/do/v2`（各层暴露 `var Providers = do.Package(...)`，结构体字段使用 `` `do:""` `` 标签配合 `do.Lazy(do.InvokeStruct[*T])` 注入）。
 - **HTTP 与校验**：`github.com/go-chi/chi/v5`（路由）、`github.com/gorilla/schema`（Query/Form 解码，复用 `json` tag）、`github.com/go-playground/validator/v10`（参数校验）。
-- **数据库与 ORM 辅助**：`github.com/jmoiron/sqlx`、`github.com/joyparty/entity`（泛型仓储、二级缓存与 `TransactionX`）、`github.com/doug-martin/goqu/v9`（SQL 构造）、`github.com/jackc/pgtype`（空值安全列映射）。
+- **数据库与 ORM（必用）**：`github.com/jmoiron/sqlx`、`github.com/joyparty/entity`（泛型仓储、二级缓存与 `TransactionX`）、`github.com/doug-martin/goqu/v9`（SQL 构造）、`github.com/jackc/pgtype`（空值安全列映射）。
 - **数据库迁移**：`github.com/pressly/goose/v3` + 标准库 `embed.FS`。
 - **事件流与本地缓存**：`github.com/reactivex/rxgo/v2`（进程内响应式事件流）、`github.com/patrickmn/go-cache`。
 - **配置与日志**：`github.com/BurntSushi/toml`、标准库 `log/slog`（封装于 `pkg/logger`，通过 `context.Context` 传递请求级字段）。
-- **测试套件**：`github.com/onsi/ginkgo/v2`（通过 `go.mod` `tool` 指令管理 CLI）、`github.com/onsi/gomega`、`github.com/gavv/httpexpect/v2`（E2E HTTP 断言）。
+- **测试套件**：`github.com/onsi/ginkgo/v2`（通过 `go.mod` `tool` 指令管理 CLI）、`github.com/onsi/gomega`、`github.com/gavv/httpexpect/v2`（REST 接口测试优先搭配 Ginkgo 使用）。
 
 ## 开发与验收
 
 1. 明确行为、兼容性和失败条件，先找可复用实现。按需求选做：新增迁移 → 领域规则 → 端口及实现 → 用例 → 协议与订阅。
 2. 核对受影响的调用方、事务仓储、Provider、错误映射与测试；不为未涉及的层生成占位代码。
-3. 先跑相关包测试；完整特性在本仓库运行 `make test && make test-e2e`。交付时说明实际结果、未验证项和剩余风险。
+3. 先跑相关包，再按实际 Makefile 跑全量及 E2E（无目标时用 `go test -count=1 ./...`）。继续开发按现有约定验证变更，不把不同选型判为缺陷。新建或彻底重写另验收：逐包报 suite/普通用例数，逐仓储列 ORM 调用和 SQL 例外，列迁移文件及启动/测试入口。检查 DI、分层和回滚。未通过或未验证不得声称合规。
 
 ## 代码评审
 

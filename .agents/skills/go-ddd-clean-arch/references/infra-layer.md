@@ -1,5 +1,7 @@
 # Infra 层代码范式（`internal/infra`）
 
+> 继续开发时沿用目标模块现有技术栈；以下框架要求不构成换栈指令。
+
 ## 目录
 - [1. Infra 层职责与全局约定](#1-infra-层职责与全局约定)
 - [2. 基础行模型与 SQL 方言（`database.go`）](#2-基础行模型与-sql-方言databasego)
@@ -44,7 +46,7 @@ type baseRow struct {
 
 ## 3. 单主键聚合仓储：`DomainObjectRepository` 范式（`account_repos.go`）
 
-单主键表可组合 `entity.DomainObjectRepository[ID, *domain.Entity, *entityRow]`。下面展示普通、非事务仓储；事务读写先落实第 5 节的隔离要求。
+普通单主键聚合使用 `entity.DomainObjectRepository[ID, *domain.Entity, *entityRow]`；复合键见第 4 节。逐仓储追踪实际读写，如 `entity.GetRecord(ctx, &row, r.db, stmt)`、`r.base.Update(ctx, obj)`。禁止整个仓储只用 `sqlx.GetContext` / `ExecContext`。仅 ORM 无法表达的特定语句或第 5 节隔离需要可局部使用参数化 SQL，说明理由并测试。
 
 `joyparty/entity v0.8.6` 的 `DomainObjectRepository.Create` 和 `Update` 会在行映射前调用模型的 `Validate() error`（若实现）。直接 SQL 等绕过该入口的写路径需在写入前确认已校验完整模型；不要把规则复制到行结构中。
 

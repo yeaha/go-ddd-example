@@ -1,5 +1,7 @@
 # HTTP 与 Presentation 层代码范式
 
+> 继续开发时沿用目标模块现有技术栈；以下框架要求不构成换栈指令。
+
 ## 目录
 - [1. HTTP 层整体结构（`internal/presentation/httpapi`）](#1-http-层整体结构internalpresentationhttpapi)
 - [2. 路由装配与 DI（`server.go` & `do.go`）](#2-路由装配与-diservergo--dogo)
@@ -78,6 +80,7 @@ func newRouter(ac *authController) chi.Router {
   1. 若结构体实现了 `Validate() error` 接口，先执行自定义校验；
   2. 再执行 `validator.v10`（启用 `WithRequiredStructEnabled()`）校验 `validate:"..."` 标签。
 - **失败即中止**：任何解码或校验失败，`mustScanRequest` 直接 `panic(errBadRequest.WrapError(err))`，由 `recoverer` 统一返回 HTTP `400` 与 `errno: 40000`。
+- **校验最终命令**：直接扫描 Handler 参数时先注入可信字段，`mustScanRequest` 已调用 `Validate()`，无需重复。若扫描的是 DTO，转换并补齐最终命令后，在 `Handle` 前执行 `if err := args.Validate(); err != nil { panic(errBadRequest.WrapError(err)) }`。
 - **路径参数**：使用 `chi.URLParam(r, "site")` 读取。
 
 ---
